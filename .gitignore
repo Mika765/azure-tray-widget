@@ -1,0 +1,5 @@
+# local data never belongs in the repository
+*.json
+*.png
+*.log
+ignore.txt
