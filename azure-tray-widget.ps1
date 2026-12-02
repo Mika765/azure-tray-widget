@@ -70,11 +70,15 @@ $Collector = {
         if ($v -is [datetimeoffset]) { return $v.UtcDateTime }
         [datetimeoffset]::Parse([string]$v, [cultureinfo]::InvariantCulture).UtcDateTime
     }
-    function New-Item2($kind, $name, $detail, [datetime]$exp) {
-        [pscustomobject]@{ Kind = $kind; Name = $name; Detail = $detail; Expires = $exp.ToString('o') }
+    function New-Item2($kind, $name, $detail, [datetime]$exp, $url) {
+        [pscustomobject]@{ Kind = $kind; Name = $name; Detail = $detail; Expires = $exp.ToString('o'); Url = $url }
     }
 
     $arm = Get-Token 'https://management.azure.com/'
+    # portal links open in the tenant that is being checked
+    $tenant = "$(az account show --query tenantId -o tsv 2>$null)".Trim()
+    $portal = 'https://portal.azure.com/#' + $(if ($tenant) { "@$tenant" } else { '' })
+    $appBlade = 'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/Credentials/appId/'
 
     function Invoke-GraphQuery($q) {
         $rows = @(); $skip = $null
@@ -92,7 +96,7 @@ $Collector = {
     # --- 1. Key Vault certificates -------------------------------------------------------------
     try {
         $kvTok = Get-Token 'https://vault.azure.net'
-        $vaults = @(Invoke-GraphQuery "resources | where type =~ 'microsoft.keyvault/vaults' | project name, uri = tostring(properties.vaultUri)")
+        $vaults = @(Invoke-GraphQuery "resources | where type =~ 'microsoft.keyvault/vaults' | project id, name, uri = tostring(properties.vaultUri)")
         $res = $vaults | Where-Object uri | ForEach-Object -ThrottleLimit 8 -Parallel {
             $v = $_; $tok = $using:kvTok
             try {
@@ -101,7 +105,7 @@ $Collector = {
                     $r = Invoke-RestMethod -Uri $u -Headers @{ Authorization = "Bearer $tok" } -TimeoutSec 12
                     $out += $r.value; $u = $r.nextLink
                 }
-                [pscustomobject]@{ Vault = $v.name; Ok = $true; Certs = $out }
+                [pscustomobject]@{ Vault = $v.name; Id = $v.id; Ok = $true; Certs = $out }
             } catch { [pscustomobject]@{ Vault = $v.name; Ok = $false; Certs = @() } }
         }
         $bad = @($res | Where-Object { -not $_.Ok })
@@ -110,7 +114,7 @@ $Collector = {
             foreach ($c in $v.Certs) {
                 if ($c.attributes.enabled -and $c.attributes.exp) {
                     $exp = [datetimeoffset]::FromUnixTimeSeconds([long]$c.attributes.exp).UtcDateTime
-                    $items.Add((New-Item2 'Key Vault certificate' ($c.id -split '/')[-1] $v.Vault $exp))
+                    $items.Add((New-Item2 'Key Vault certificate' ($c.id -split '/')[-1] $v.Vault $exp "$portal/resource$($v.Id)/certificates"))
                 }
             }
         }
@@ -146,10 +150,10 @@ $Collector = {
                 $k = @($a.keyCredentials | ForEach-Object { ConvertTo-Utc $_.endDateTime } | Sort-Object) | Select-Object -Last 1
                 $p = @($a.passwordCredentials | ForEach-Object { ConvertTo-Utc $_.endDateTime } | Sort-Object) | Select-Object -Last 1
                 if ($site) {
-                    if ($k) { $items.Add((New-Item2 'Power Pages site key' $site $a.displayName $k)) }
+                    if ($k) { $items.Add((New-Item2 'Power Pages site key' $site $a.displayName $k "$appBlade$($a.appId)")) }
                 } else {
-                    if ($k) { $items.Add((New-Item2 'App certificate' $a.displayName 'Entra app registration' $k)) }
-                    if ($p) { $items.Add((New-Item2 'App secret' $a.displayName 'Entra app registration' $p)) }
+                    if ($k) { $items.Add((New-Item2 'App certificate' $a.displayName 'Entra app registration' $k "$appBlade$($a.appId)")) }
+                    if ($p) { $items.Add((New-Item2 'App secret' $a.displayName 'Entra app registration' $p "$appBlade$($a.appId)")) }
                 }
             }
             $u = $r.'@odata.nextLink'
@@ -158,7 +162,7 @@ $Collector = {
 
     # --- 4. Certificates served live on the Application Gateway hosts ---------------------------
     try {
-        $gws = @(Invoke-GraphQuery "resources | where type =~ 'microsoft.network/applicationgateways' | project name, listeners = properties.httpListeners")
+        $gws = @(Invoke-GraphQuery "resources | where type =~ 'microsoft.network/applicationgateways' | project id, name, listeners = properties.httpListeners")
         $seen = @{}
         $hosts = foreach ($gw in $gws) {
             foreach ($l in @($gw.listeners)) {
@@ -166,24 +170,24 @@ $Collector = {
                 foreach ($h in @($l.properties.hostName) + @($l.properties.hostNames)) {
                     if ($h -and -not "$h".StartsWith('*') -and -not $seen.ContainsKey("$h")) {
                         $seen["$h"] = 1
-                        [pscustomobject]@{ host = "$h"; gateway = $gw.name }
+                        [pscustomobject]@{ host = "$h"; gateway = $gw.name; gwid = $gw.id }
                     }
                 }
             }
         }
         $live = $hosts | ForEach-Object -ThrottleLimit 10 -Parallel {
-            $h = $_.host; $gw = $_.gateway
+            $h = $_.host; $gw = $_.gateway; $gid = $_.gwid
             try {
                 $tcp = [Net.Sockets.TcpClient]::new()
                 if (-not $tcp.ConnectAsync($h, 443).Wait(5000)) { throw 'timeout' }
                 $ssl = [Net.Security.SslStream]::new($tcp.GetStream(), $false, { $true })
                 $ssl.AuthenticateAsClient($h)
                 $c = [Security.Cryptography.X509Certificates.X509Certificate2]$ssl.RemoteCertificate
-                [pscustomobject]@{ Host = $h; Gateway = $gw; Ok = $true; Exp = $c.NotAfter.ToUniversalTime() }
+                [pscustomobject]@{ Host = $h; Gateway = $gw; Id = $gid; Ok = $true; Exp = $c.NotAfter.ToUniversalTime() }
                 $ssl.Dispose(); $tcp.Dispose()
             } catch { [pscustomobject]@{ Host = $h; Gateway = $gw; Ok = $false } }
         }
-        foreach ($l in $live | Where-Object Ok) { $items.Add((New-Item2 'Served on gateway' $l.Host $l.Gateway $l.Exp)) }
+        foreach ($l in $live | Where-Object Ok) { $items.Add((New-Item2 'Served on gateway' $l.Host $l.Gateway $l.Exp "$portal/resource$($l.Id)/listeners")) }
         $down = @($live | Where-Object { -not $_.Ok })
         if ($down.Count) { $warn.Add("$($down.Count) gateway hosts not reachable from this PC: " + (($down.Host | Sort-Object) -join ', ')) }
     } catch { $warn.Add("Gateway hosts: $($_.Exception.Message)") }
@@ -238,7 +242,7 @@ $Collector = {
                     if (-not $svc.ContainsKey($k)) { $svc[$k] = @{ Name = $k; Last7 = 0.0; Prev7 = 0.0 } }
                     if ($i -ge 7) { $svc[$k].Last7 += [double]$row.Cost } elseif ($i -ge 0) { $svc[$k].Prev7 += [double]$row.Cost }
                 }
-                $subOut += @{ Name = "$($s.displayName)"; Daily = @($daily | ForEach-Object { [math]::Round($_, 2) }) }
+                $subOut += @{ Name = "$($s.displayName)"; Url = 'https://portal.azure.com/#view/Microsoft_Azure_CostManagement/Menu/~/costanalysis/scope/' + [uri]::EscapeDataString("/subscriptions/$($s.subscriptionId)"); Daily = @($daily | ForEach-Object { [math]::Round($_, 2) }) }
             } catch { $failed += "$($s.displayName)" }
         }
         if ($failed.Count) { $warn.Add("Cost not readable for $($failed.Count) of $($subs.Count) subscriptions: " + (($failed | Sort-Object) -join ', ')) }
@@ -262,10 +266,11 @@ $Collector = {
             "| where e.monitorCondition == 'Fired' and e.monitorService != 'ServiceHealth' and e.alertState != 'Closed' " +
             "| extend t = todatetime(e.startDateTime) " +
             "| summarize n = count(), recent = countif(t > ago(7d)), newest = max(t), oldest = min(t) by sev = tostring(e.severity), " +
-            "rule = tostring(split(tostring(e.alertRule), '/')[-1]), target = tostring(e.targetResourceName), ttype = tostring(e.targetResourceType), svc = tostring(e.monitorService), subscriptionId"
+            "rule = tostring(split(tostring(e.alertRule), '/')[-1]), target = tostring(e.targetResourceName), ttype = tostring(e.targetResourceType), svc = tostring(e.monitorService), tid = tostring(e.targetResource), subscriptionId"
         $alerts.Fired = @(Invoke-GraphQuery $q | ForEach-Object {
                 @{ Sev = "$($_.sev)"; Rule = "$($_.rule)"; Target = "$($_.target)"; TargetType = "$($_.ttype)"; Service = "$($_.svc)"
                     Sub = $(if ($subName["$($_.subscriptionId)"]) { $subName["$($_.subscriptionId)"] } else { "$($_.subscriptionId)" })
+                    Url = $(if ("$($_.tid)".StartsWith('/')) { "$portal/resource$($_.tid)/alerts" } else { 'https://portal.azure.com/#view/Microsoft_Azure_Monitoring/AzureMonitoringBrowseBlade/~/alertsV2' })
                     Count = [int]$_.n; Recent = [int]$_.recent; Last = (ConvertTo-Utc $_.newest).ToString('o'); First = (ConvertTo-Utc $_.oldest).ToString('o') }
             })
     } catch { $warn.Add("Fired alerts: $($_.Exception.Message)") }
@@ -311,7 +316,7 @@ function Get-CostModel($cost) {
     $subs = @(foreach ($s in @($cost.Subs)) {
             $d = [double[]]@($s.Daily)
             $l7 = Get-Span $d 0 7; $p7 = Get-Span $d 7 7; $l30 = Get-Span $d 0 30; $p30 = Get-Span $d 30 30
-            [pscustomobject]@{ Name = $s.Name; Daily = $d; L7 = $l7; L30 = $l30; Chg7 = Get-Change $l7 $p7; Chg30 = Get-Change $l30 $p30 }
+            [pscustomobject]@{ Name = $s.Name; Url = $s.Url; Daily = $d; L7 = $l7; L30 = $l30; Chg7 = Get-Change $l7 $p7; Chg30 = Get-Change $l30 $p30 }
         })
     $n = ($subs | ForEach-Object { $_.Daily.Length } | Measure-Object -Minimum).Minimum
     $tot = [double[]]::new($n)
@@ -356,7 +361,7 @@ function Get-View($data, [bool]$all) {
     $now = [datetime]::UtcNow
     $rows = foreach ($i in @($data.Items)) {
         $exp = [datetime]::Parse($i.Expires, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
-        [pscustomobject]@{ Days = [int][math]::Floor(($exp - $now).TotalDays); Expires = $exp; Kind = $i.Kind; Name = $i.Name; Detail = $i.Detail }
+        [pscustomobject]@{ Days = [int][math]::Floor(($exp - $now).TotalDays); Expires = $exp; Kind = $i.Kind; Name = $i.Name; Detail = $i.Detail; Url = $i.Url }
     }
     $rows = @($rows | Sort-Object Days, Name)
     if (-not $all) { $rows = @($rows | Where-Object { $_.Days -ge - $HideExpiredOlderThanDays -and $_.Days -le $HideBeyondDays }) }
@@ -559,6 +564,7 @@ $ui.LblSoon.Text = "$WarnDays days"
 
 $bc = [Windows.Media.BrushConverter]::new()
 function Get-Brush($hex) { $bc.ConvertFromString($hex) }
+$script:linkBrush = Get-Brush $C.Blue; $script:textBrush = Get-Brush $C.Text
 function Get-Colour($days) {
     if ($days -lt 0) { $C.Red } elseif ($days -le $CriticalDays) { $C.Orange } elseif ($days -le $WarnDays) { $C.Yellow } else { $C.Green }
 }
@@ -640,6 +646,17 @@ function Get-IgnoreRules {
     if (Test-Path $IgnoreFile) { @(Get-Content $IgnoreFile | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') }) } else { @() }
 }
 
+# Makes a row open a web page when clicked: hand cursor, the name turns blue under the pointer.
+function Set-Link($row, $title, $url) {
+    if (-not $url) { return }
+    $row.Background = Get-Brush '#01FFFFFF'      # so that the whole row takes the click
+    $row.Cursor = [Windows.Input.Cursors]::Hand
+    $row.Tag = @{ Url = "$url"; Title = $title }
+    $row.ToolTip = "$($row.ToolTip)`n`nClick to open in the browser".Trim()
+    $row.Add_MouseEnter({ param($s, $e) $s.Tag.Title.Foreground = $script:linkBrush })
+    $row.Add_MouseLeave({ param($s, $e) $s.Tag.Title.Foreground = $script:textBrush })
+    $row.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { Start-Process $s.Tag.Url } catch { } })
+}
 function New-Header($secName, $pillList) {
     $collapsed = @($state.Collapsed) -contains $secName
     $head = [Windows.Controls.Border]::new()
@@ -678,7 +695,7 @@ function Add-Sep($stack, $indent = 14) {
     $sep.Margin = [Windows.Thickness]::new($indent, 0, 0, 0)
     $null = $stack.Children.Add($sep)
 }
-function Add-Row($stack, $dotHex, $title, $subtitle, $rightTop, $rightTopHex, $rightBottom, $rightBottomHex, $tip) {
+function Add-Row($stack, $dotHex, $title, $subtitle, $rightTop, $rightTopHex, $rightBottom, $rightBottomHex, $tip, $url) {
     if ($stack.Children.Count) { Add-Sep $stack $(if ($dotHex) { 36 } else { 14 }) }
     $grid = [Windows.Controls.Grid]::new()
     foreach ($w in 'Auto', '*', 'Auto') {
@@ -693,7 +710,8 @@ function Add-Row($stack, $dotHex, $title, $subtitle, $rightTop, $rightTopHex, $r
         [Windows.Controls.Grid]::SetColumn($dot, 0); $null = $grid.Children.Add($dot)
     }
     $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'
-    $null = $sp.Children.Add((New-Text $title $C.Text 13.5))
+    $titleText = New-Text $title $C.Text 13.5
+    $null = $sp.Children.Add($titleText)
     if ($subtitle) { $sub = New-Text $subtitle $C.Text2 11.5; $sub.Margin = [Windows.Thickness]::new(0, 1, 0, 0); $null = $sp.Children.Add($sub) }
     [Windows.Controls.Grid]::SetColumn($sp, 1); $null = $grid.Children.Add($sp)
     $right = [Windows.Controls.StackPanel]::new(); $right.Margin = [Windows.Thickness]::new(12, 0, 0, 0); $right.VerticalAlignment = 'Center'
@@ -706,6 +724,7 @@ function Add-Row($stack, $dotHex, $title, $subtitle, $rightTop, $rightTopHex, $r
     $row = [Windows.Controls.Border]::new()
     $row.Padding = [Windows.Thickness]::new(14, 8, 14, 9); $row.Child = $grid
     if ($tip) { $row.ToolTip = $tip }
+    Set-Link $row $titleText $url
     $null = $stack.Children.Add($row)
 }
 # a rising cost is the bad direction: red from +10%, orange from +3%, green from -3%
@@ -791,7 +810,7 @@ function Add-CostSection {
         $hex = Get-CostColour $s.Chg7
         Add-Row $stack $(if ($hex -eq $C.Text2) { '#FF636366' } else { $hex }) $s.Name "30 d: $(Format-Money ($s.L30 / 30) $cur)/day   $(Format-Change $s.Chg30)" `
             "$(Format-Money ($s.L7 / 7) $cur)/day" $C.Text (Format-Change $s.Chg7) $hex `
-            "$($s.Name)`nLast 7 days: $(Format-Money $s.L7 $cur) ($(Format-Change $s.Chg7) vs the 7 days before)`nLast 30 days: $(Format-Money $s.L30 $cur) ($(Format-Change $s.Chg30) vs the 30 days before)"
+            "$($s.Name)`nLast 7 days: $(Format-Money $s.L7 $cur) ($(Format-Change $s.Chg7) vs the 7 days before)`nLast 30 days: $(Format-Money $s.L30 $cur) ($(Format-Change $s.Chg30) vs the 30 days before)" $s.Url
     }
 
     # 4. the services that moved most in the last 7 days
@@ -820,7 +839,7 @@ function Format-Ago([datetime]$utc) {
 function Get-AlertModel($a, [bool]$all) {
     if (-not $a) { return $null }
     $fired = @(@($a.Fired) | Where-Object { $_ } | ForEach-Object {
-            [pscustomobject]@{ Sev = $_.Sev; Rule = $_.Rule; Target = $_.Target; Service = $_.Service; Sub = $_.Sub
+            [pscustomobject]@{ Sev = $_.Sev; Rule = $_.Rule; Target = $_.Target; Service = $_.Service; Sub = $_.Sub; Url = $_.Url
                 Count = [int]$_.Count; Recent = [int]$_.Recent; Last = ConvertFrom-Iso $_.Last; First = ConvertFrom-Iso $_.First }
         })
     $health = @(@($a.Health) | Where-Object { $_ } | ForEach-Object {
@@ -868,7 +887,7 @@ function Add-AlertsSection($am) {
             $n = if ($all) { $f.Count } else { $f.Recent }
             $title = if ($f.Rule) { $f.Rule } else { "$($f.Service) alert" }
             Add-Row $stack $hex $title "$($f.Target)  -  $($f.Sub)" (Format-Ago $f.Last) $hex "$($f.Sev)$(if ($n -gt 1) { ", $n times" })" $C.Text2 `
-                "$title`nTarget: $($f.Target)`nSubscription: $($f.Sub)`nSource: $($f.Service)`nSeverity: $($f.Sev)`nFired $($f.Count) time(s) in the last 30 days, $($f.Recent) in the last 7`nFirst $($f.First.ToLocalTime().ToString('d MMM HH:mm')), last $($f.Last.ToLocalTime().ToString('d MMM HH:mm'))"
+                "$title`nTarget: $($f.Target)`nSubscription: $($f.Sub)`nSource: $($f.Service)`nSeverity: $($f.Sev)`nFired $($f.Count) time(s) in the last 30 days, $($f.Recent) in the last 7`nFirst $($f.First.ToLocalTime().ToString('d MMM HH:mm')), last $($f.Last.ToLocalTime().ToString('d MMM HH:mm'))" $f.Url
         }
     }
 
@@ -881,8 +900,8 @@ function Add-AlertsSection($am) {
     if (@($state.Collapsed) -notcontains $name) {
         $stack = Add-Card
         if (-not $okStatus) { Add-Note $stack 'The status page could not be read from this PC' }
-        elseif (-not $items.Count) { Add-Row $stack $C.Green 'No open incident' 'azure.status.microsoft, all regions' 'OK' $C.Green $null $null $null }
-        foreach ($i in $items) { Add-Row $stack $C.Red $i.Title 'azure.status.microsoft' 'Open' $C.Red "$($i.Published)" $C.Text2 $i.Title }
+        elseif (-not $items.Count) { Add-Row $stack $C.Green 'No open incident' 'azure.status.microsoft, all regions' 'OK' $C.Green $null $null $null 'https://azure.status.microsoft/status' }
+        foreach ($i in $items) { Add-Row $stack $C.Red $i.Title 'azure.status.microsoft' 'Open' $C.Red "$($i.Published)" $C.Text2 $i.Title 'https://azure.status.microsoft/status' }
     }
 
     # 2b. the public Claude status page
@@ -902,11 +921,11 @@ function Add-AlertsSection($am) {
             $bad = @($comps | Where-Object { $_.Status -ne 'operational' })
             $hex = & $impactHex $cl.Indicator
             Add-Row $stack $hex $cl.Description "status.claude.com, $($comps.Count - $bad.Count) of $($comps.Count) services operational" $(if ($cl.Indicator -eq 'none') { 'OK' } else { & $words $cl.Indicator }) $hex $null $null `
-                (($comps | ForEach-Object { "$($_.Name): $(& $words $_.Status)" }) -join "`n")
-            foreach ($comp in $bad) { $h = & $impactHex $comp.Status; Add-Row $stack $h $comp.Name 'Service' (& $words $comp.Status) $h $null $null $null }   # not `$c`: that would shadow the palette `$C`
+                (($comps | ForEach-Object { "$($_.Name): $(& $words $_.Status)" }) -join "`n") 'https://status.claude.com'
+            foreach ($comp in $bad) { $h = & $impactHex $comp.Status; Add-Row $stack $h $comp.Name 'Service' (& $words $comp.Status) $h $null $null $null 'https://status.claude.com' }   # not `$c`: that would shadow the palette `$C`
             foreach ($i in @($cl.Incidents | Where-Object { $_ })) {
                 $h = & $impactHex $i.Impact
-                Add-Row $stack $h $i.Name "Incident, impact $($i.Impact)" (& $words $i.Status) $h "updated $(Format-Ago (ConvertFrom-Iso $i.Updated))" $C.Text2 $i.Name
+                Add-Row $stack $h $i.Name "Incident, impact $($i.Impact)" (& $words $i.Status) $h "updated $(Format-Ago (ConvertFrom-Iso $i.Updated))" $C.Text2 $i.Name 'https://status.claude.com'
             }
         }
     }
@@ -930,8 +949,10 @@ function Add-AlertsSection($am) {
             $svc = "$($h.Service)$(if ($h.Services -gt 1) { " +$($h.Services - 1)" })"
             if ($name -eq 'Service issues') { $rt = if ($resolved) { 'Resolved' } else { 'Active' }; $rtHex = $hex; $rb = "since $($h.Started.ToLocalTime().ToString('d MMM'))" }
             else { $rt = $h.Started.ToLocalTime().ToString('d MMM yyyy'); $rtHex = $C.Text; $rb = "updated $(Format-Ago $h.Updated)" }
+            $menu = switch ($h.Type) { 'ServiceIssue' { 'serviceIssues' } 'PlannedMaintenance' { 'plannedMaintenance' } 'SecurityAdvisory' { 'securityAdvisories' } default { 'healthAdvisories' } }
+            $hUrl = "https://portal.azure.com/#view/Microsoft_Azure_Health/AzureHealthBrowseBlade/~/$menu/trackingId/$($h.Id)"
             Add-Row $stack $hex $h.Title "$svc  -  $($h.Id)" $rt $rtHex $rb $C.Text2 `
-                "$($h.Title)`nTracking ID: $($h.Id)`nService: $svc`nLevel: $($h.Level), status: $($h.Status)`nSubscriptions affected: $($h.Subs)`nStarted $($h.Started.ToLocalTime().ToString('d MMM yyyy HH:mm')), updated $($h.Updated.ToLocalTime().ToString('d MMM yyyy HH:mm'))"
+                "$($h.Title)`nTracking ID: $($h.Id)`nService: $svc`nLevel: $($h.Level), status: $($h.Status)`nSubscriptions affected: $($h.Subs)`nStarted $($h.Started.ToLocalTime().ToString('d MMM yyyy HH:mm')), updated $($h.Updated.ToLocalTime().ToString('d MMM yyyy HH:mm'))" $hUrl
         }
     }
 }
@@ -1061,7 +1082,8 @@ function Update-List {
             [Windows.Controls.Grid]::SetColumn($dot, 0); $null = $grid.Children.Add($dot)
 
             $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'
-            $null = $sp.Children.Add((New-Text $r.Name $C.Text 13.5))
+            $nameText = New-Text $r.Name $C.Text 13.5
+            $null = $sp.Children.Add($nameText)
             $sub = New-Text $(if ($secName -eq 'App registrations') { $r.Kind } else { $r.Detail }) $C.Text2 11.5
             $sub.Margin = [Windows.Thickness]::new(0, 1, 0, 0)
             $null = $sp.Children.Add($sub)
@@ -1079,6 +1101,7 @@ function Update-List {
             $row.Padding = [Windows.Thickness]::new(14, 8, 14, 9)
             $row.ToolTip = "$($r.Name)`n$($r.Kind) - $($r.Detail)`nExpires $($r.Expires.ToLocalTime().ToString('d MMM yyyy HH:mm'))"
             $row.Child = $grid
+            Set-Link $row $nameText $r.Url
             $null = $stack.Children.Add($row)
         }
     }

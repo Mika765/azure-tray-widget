@@ -44,6 +44,20 @@ The three counters at the top show what has expired, what expires within 15 days
 
 Hover any row for the details.
 
+### Click to open
+
+Rows are links. The name turns blue under the pointer, and a click opens the matching page in the browser:
+
+| Row | Opens |
+|---|---|
+| Key Vault certificate | The certificates of that vault in the Azure portal |
+| Gateway host | The listeners of that Application Gateway |
+| Power Pages site key, app certificate, app secret | Certificates & secrets of the app registration |
+| Subscription (cost tab) | Cost analysis for that subscription |
+| Fired alert | The alerts of the resource the alert is about |
+| Service Health event | Service Health in the portal, on that kind of event |
+| Azure status, Claude status | The public status page |
+
 ## Requirements
 
 - Windows 10 or 11
