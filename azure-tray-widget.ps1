@@ -580,22 +580,52 @@ function New-Pill($text, $hex) {
 # --- tray icon -------------------------------------------------------------------------------
 $tray = [Windows.Forms.NotifyIcon]::new()
 $script:trayKey = ''
+# The icon: a white cloud on an Azure-blue tile, with a status badge in the corner.
+# The badge carries the number of items that need attention, in the colour of the most urgent one.
+function New-TrayBitmap($hex, $text, [int]$size = 32) {
+    $bmp = [Drawing.Bitmap]::new($size, $size)
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAlias'; $g.PixelOffsetMode = 'HighQuality'
+    $g.ScaleTransform($size / 32, $size / 32)
+    $col = { param($h) [Drawing.ColorTranslator]::FromHtml($h) }
+
+    # tile
+    $tile = [Drawing.Drawing2D.GraphicsPath]::new(); $d = 16
+    $tile.AddArc(0.5, 0.5, $d, $d, 180, 90); $tile.AddArc(31.5 - $d, 0.5, $d, $d, 270, 90)
+    $tile.AddArc(31.5 - $d, 31.5 - $d, $d, $d, 0, 90); $tile.AddArc(0.5, 31.5 - $d, $d, $d, 90, 90); $tile.CloseFigure()
+    $grad = [Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.PointF]::new(0, 0), [Drawing.PointF]::new(32, 32), (& $col '#4FD1F7'), (& $col '#0062B8'))
+    $g.FillPath($grad, $tile)
+
+    # cloud, moved up and left a little when a badge shares the tile
+    $badge = "$text" -ne '..'
+    $white = [Drawing.SolidBrush]::new([Drawing.Color]::White)
+    $dx = if ($badge) { -2.5 } else { 0 }; $dy = if ($badge) { -3.5 } else { 0.5 }
+    $g.FillEllipse($white, 6 + $dx, 12.5 + $dy, 10, 10)
+    $g.FillEllipse($white, 10.5 + $dx, 7 + $dy, 13, 13)
+    $g.FillEllipse($white, 18 + $dx, 12 + $dy, 10, 10)
+    $g.FillRectangle($white, 11 + $dx, 16 + $dy, 12, 6.5)
+
+    if ($badge) {
+        # badge with a dark ring so that it stands off the tile
+        $g.FillEllipse([Drawing.SolidBrush]::new((& $col '#1C1C1E')), 12.5, 12.5, 19.5, 19.5)
+        $g.FillEllipse([Drawing.SolidBrush]::new((& $col $hex)), 14, 14, 16.5, 16.5)
+        $ink = if ($hex -eq $C.Yellow) { [Drawing.Color]::Black } else { [Drawing.Color]::White }
+        if ("$text" -eq 'ok') {
+            $pen = [Drawing.Pen]::new($ink, 2.4); $pen.StartCap = 'Round'; $pen.EndCap = 'Round'; $pen.LineJoin = 'Round'
+            $g.DrawLines($pen, [Drawing.PointF[]]@([Drawing.PointF]::new(18.4, 22.6), [Drawing.PointF]::new(21.2, 25.4), [Drawing.PointF]::new(26.2, 19.6)))
+        } else {
+            $font = [Drawing.Font]::new('Segoe UI', $(if ("$text".Length -ge 2) { 10.5 } else { 13 }), [Drawing.FontStyle]::Bold, [Drawing.GraphicsUnit]::Pixel)
+            $sf = [Drawing.StringFormat]::new(); $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
+            $g.DrawString("$text", $font, [Drawing.SolidBrush]::new($ink), [Drawing.RectangleF]::new(12.25, 13.5, 20, 17.5), $sf)
+        }
+    }
+    $g.Dispose()
+    $bmp
+}
 function Set-Tray($hex, $text, $tip) {
     $key = "$hex|$text"
     if ($key -ne $script:trayKey) {
-        $bmp = [Drawing.Bitmap]::new(32, 32)
-        $g = [Drawing.Graphics]::FromImage($bmp)
-        $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAliasGridFit'
-        $path = [Drawing.Drawing2D.GraphicsPath]::new(); $r = 10; $d = $r * 2
-        $path.AddArc(1, 1, $d, $d, 180, 90); $path.AddArc(31 - $d, 1, $d, $d, 270, 90)
-        $path.AddArc(31 - $d, 31 - $d, $d, $d, 0, 90); $path.AddArc(1, 31 - $d, $d, $d, 90, 90); $path.CloseFigure()
-        $g.FillPath([Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($hex)), $path)
-        $font = [Drawing.Font]::new('Segoe UI', $(if ("$text".Length -ge 2) { 14 } else { 18 }), [Drawing.FontStyle]::Bold, [Drawing.GraphicsUnit]::Pixel)
-        $sf = [Drawing.StringFormat]::new(); $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
-        $ink = if ($hex -eq $C.Yellow) { [Drawing.Brushes]::Black } else { [Drawing.Brushes]::White }
-        $g.DrawString("$text", $font, $ink, [Drawing.RectangleF]::new(0, 0, 32, 31), $sf)
-        $g.Dispose()
-        $tray.Icon = [Drawing.Icon]::FromHandle($bmp.GetHicon())
+        $tray.Icon = [Drawing.Icon]::FromHandle((New-TrayBitmap $hex $text).GetHicon())
         $script:trayKey = $key
     }
     $tray.Text = if ("$tip".Length -gt 62) { "$tip".Substring(0, 62) } else { "$tip" }

@@ -31,7 +31,9 @@ Expiry dates from four sources, each in its own expandable section:
 - **Served on gateways**: the certificate actually presented on each HTTPS host of every Application Gateway, read with a live TLS connection.
 - **App registrations**: certificates and client secrets of Entra app registrations.
 
-The three counters at the top show what has expired, what expires within 15 days and what expires within 30 days. **Soon** lists what expired in the last 30 days or expires in the next 120; **All** lists everything. The tray icon shows the number of items that need attention and takes the colour of the most urgent one.
+The three counters at the top show what has expired, what expires within 15 days and what expires within 30 days. **Soon** lists what expired in the last 30 days or expires in the next 120; **All** lists everything. The tray icon carries a badge with the number of items that need attention, in the colour of the most urgent one; a green tick means nothing is due.
+
+![Tray icon states](docs/tray-icon.png)
 
 ### Alerts
 
