@@ -122,6 +122,7 @@ $Collector = {
 
     # --- 2. Power Pages sites (to label their app registrations) --------------------------------
     $ppApps = @{}
+    $ppHosts = [System.Collections.Generic.List[object]]::new()
     try {
         $bap = Get-Token 'https://api.bap.microsoft.com/'
         $pp = Get-Token 'https://api.powerplatform.com'
@@ -133,10 +134,35 @@ $Collector = {
                         -Uri "https://api.powerplatform.com/powerpages/environments/$($e.name)/websites?api-version=2022-03-01-preview").value
                 foreach ($s in $sites) {
                     if ($s.applicationUserAadAppId) { $ppApps[[string]$s.applicationUserAadAppId] = "$($s.name)" }
+                    foreach ($h in @($s.customHostNames)) {
+                        $hn = if ($h -is [string]) { $h } elseif ($h.hostName) { "$($h.hostName)" } elseif ($h.name) { "$($h.name)" } else { '' }
+                        if ($hn) { $ppHosts.Add([pscustomobject]@{ host = $hn; site = "$($s.name)" }) }
+                    }
                 }
             } catch { }
         }
     } catch { $warn.Add("Power Pages: $($_.Exception.Message)") }
+
+    # --- 2b. Power Pages custom domains: the certificate each one serves --------------------------
+    try {
+        if ($ppHosts.Count) {
+            $live = $ppHosts | ForEach-Object -ThrottleLimit 10 -Parallel {
+                $h = $_.host; $site = $_.site
+                try {
+                    $tcp = [Net.Sockets.TcpClient]::new()
+                    if (-not $tcp.ConnectAsync($h, 443).Wait(5000)) { throw 'timeout' }
+                    $ssl = [Net.Security.SslStream]::new($tcp.GetStream(), $false, { $true })
+                    $ssl.AuthenticateAsClient($h)
+                    $crt = [Security.Cryptography.X509Certificates.X509Certificate2]$ssl.RemoteCertificate
+                    [pscustomobject]@{ Host = $h; Site = $site; Ok = $true; Exp = $crt.NotAfter.ToUniversalTime() }
+                    $ssl.Dispose(); $tcp.Dispose()
+                } catch { [pscustomobject]@{ Host = $h; Site = $site; Ok = $false } }
+            }
+            foreach ($l in $live | Where-Object Ok) { $items.Add((New-Item2 'Power Pages certificate' $l.Host $l.Site $l.Exp 'https://admin.powerplatform.microsoft.com/manage/portals')) }
+            $down = @($live | Where-Object { -not $_.Ok })
+            if ($down.Count) { $warn.Add("$($down.Count) Power Pages custom domains not reachable from this PC: " + (($down.Host | Sort-Object) -join ', ')) }
+        }
+    } catch { $warn.Add("Power Pages domains: $($_.Exception.Message)") }
 
     # --- 3. Entra app registrations: certificates and secrets -----------------------------------
     try {
@@ -400,11 +426,12 @@ if (-not (Test-Path $IgnoreFile)) {
       '# Wildcards are allowed, for example:  kv-old-*   or   test-*-certificate') | Set-Content $IgnoreFile -Encoding utf8
 }
 
-$state = @{ Tab = 'Cost'; ShowAll = $false; Pinned = $false; Collapsed = @('Served on gateways', 'App registrations', 'Health advisories', 'Planned maintenance') }
+$state = @{ Tab = 'Cost'; ShowAll = $false; Pinned = $false; Collapsed = @('Served on gateways', 'Enterprise applications', 'Health advisories', 'Planned maintenance') }
 if (Test-Path $StateFile) {
     try { (Get-Content $StateFile -Raw | ConvertFrom-Json).psobject.Properties | Where-Object { $state.ContainsKey($_.Name) } | ForEach-Object { $state[$_.Name] = $_.Value } } catch { }
 }
 if ($Tab) { $state.Tab = $Tab }
+$state.Collapsed = @(@($state.Collapsed) | ForEach-Object { if ($_ -eq 'App registrations') { 'Enterprise applications' } else { $_ } })   # section renamed
 function Save-State { $state | ConvertTo-Json | Set-Content $StateFile -Encoding utf8 }
 
 # palette: the dark system colours used on macOS and iOS
@@ -1010,10 +1037,10 @@ function Update-List {
     $ui.Sub.Text = "Updated $($at.ToString('d MMM, HH:mm'))" + $(if ($script:job) { '  -  checking again...' } else { "  -  next at $($at.AddMinutes($RefreshMinutes).ToString('HH:mm'))" })
 
     $sections = [ordered]@{
-        'Power Pages'        = @('Power Pages site key')
-        'Key Vault (AKV)'    = @('Key Vault certificate')
-        'Served on gateways' = @('Served on gateway')
-        'App registrations'  = @('App certificate', 'App secret')
+        'Power Pages'             = @('Power Pages certificate')
+        'Key Vault (AKV)'         = @('Key Vault certificate')
+        'Served on gateways'      = @('Served on gateway')
+        'Enterprise applications' = @('Power Pages site key', 'App certificate', 'App secret')
     }
     if ($costTab) { Add-CostSection }
     if ($alertTab) { Add-AlertsSection $am }
@@ -1057,7 +1084,7 @@ function Update-List {
         $stack = [Windows.Controls.StackPanel]::new(); $card.Child = $stack
         $null = $ui.List.Children.Add($card)
         if (-not $secRows.Count) {
-            $none = New-Text 'Nothing in this view' $C.Text2 12.5
+            $none = New-Text $(if ($secName -eq 'Power Pages') { 'No site has a custom domain whose certificate can be read' } else { 'Nothing in this view' }) $C.Text2 12.5
             $none.Margin = [Windows.Thickness]::new(14, 11, 14, 11)
             $null = $stack.Children.Add($none)
         }
@@ -1084,7 +1111,7 @@ function Update-List {
             $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'
             $nameText = New-Text $r.Name $C.Text 13.5
             $null = $sp.Children.Add($nameText)
-            $sub = New-Text $(if ($secName -eq 'App registrations') { $r.Kind } else { $r.Detail }) $C.Text2 11.5
+            $sub = New-Text $(if ($secName -eq 'Enterprise applications') { if ($r.Kind -eq 'Power Pages site key') { "Power Pages site key  -  $($r.Detail)" } else { $r.Kind } } else { $r.Detail }) $C.Text2 11.5
             $sub.Margin = [Windows.Thickness]::new(0, 1, 0, 0)
             $null = $sp.Children.Add($sub)
             [Windows.Controls.Grid]::SetColumn($sp, 1); $null = $grid.Children.Add($sp)
