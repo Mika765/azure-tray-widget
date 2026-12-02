@@ -24,10 +24,12 @@ param(
     [switch]$Install,
     [switch]$Uninstall,
     [ValidateSet('', 'Certificates', 'Cost', 'Alerts')][string]$Tab = '',   # open on this tab
+    [string]$DataDir = '',   # keep settings and cache here instead of %APPDATA%\CertWidget
+    [int]$SnapshotHeight = 1150,
     [string]$Snapshot      # for testing: draw the panel from the cache into this PNG file and exit
 )
 
-$StateDir = Join-Path $env:APPDATA 'CertWidget'
+$StateDir = if ($DataDir) { $DataDir } else { Join-Path $env:APPDATA 'CertWidget' }
 $null = New-Item -ItemType Directory -Force $StateDir
 $StateFile = Join-Path $StateDir 'state.json'
 $CacheFile = Join-Path $StateDir 'cache.json'
@@ -871,7 +873,7 @@ function Add-AlertsSection($am) {
             $hex = & $impactHex $cl.Indicator
             Add-Row $stack $hex $cl.Description "status.claude.com, $($comps.Count - $bad.Count) of $($comps.Count) services operational" $(if ($cl.Indicator -eq 'none') { 'OK' } else { & $words $cl.Indicator }) $hex $null $null `
                 (($comps | ForEach-Object { "$($_.Name): $(& $words $_.Status)" }) -join "`n")
-            foreach ($c in $bad) { $h = & $impactHex $c.Status; Add-Row $stack $h $c.Name 'Service' (& $words $c.Status) $h $null $null $null }
+            foreach ($comp in $bad) { $h = & $impactHex $comp.Status; Add-Row $stack $h $comp.Name 'Service' (& $words $comp.Status) $h $null $null $null }   # not `$c`: that would shadow the palette `$C`
             foreach ($i in @($cl.Incidents | Where-Object { $_ })) {
                 $h = & $impactHex $i.Impact
                 Add-Row $stack $h $i.Name "Incident, impact $($i.Impact)" (& $words $i.Status) $h "updated $(Format-Ago (ConvertFrom-Iso $i.Updated))" $C.Text2 $i.Name
@@ -1093,11 +1095,11 @@ function Stop-Widget {
 if (Test-Path $CacheFile) { try { $script:data = Get-Content $CacheFile -Raw | ConvertFrom-Json } catch { } }
 
 if ($Snapshot) {
-    $win.Height = 1150; $win.Left = 0; $win.Top = 0
+    $win.Height = $SnapshotHeight; $win.Left = 0; $win.Top = 0
     Update-List
     $win.Show(); $win.UpdateLayout()
     $win.Dispatcher.Invoke([action] { }, [Windows.Threading.DispatcherPriority]::ContextIdle)
-    $rtb = [Windows.Media.Imaging.RenderTargetBitmap]::new(472, 1150, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+    $rtb = [Windows.Media.Imaging.RenderTargetBitmap]::new(472, $SnapshotHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
     $rtb.Render($win.Content)
     $enc = [Windows.Media.Imaging.PngBitmapEncoder]::new()
     $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($rtb))
