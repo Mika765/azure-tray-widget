@@ -67,7 +67,7 @@ Anything the account cannot read is skipped and listed as a warning at the botto
 git clone https://github.com/Mika765/azure-tray-widget.git
 cd azure-tray-widget
 az login
-pwsh -File CertWidget.ps1 -Show
+pwsh -File azure-tray-widget.ps1 -Show
 ```
 
 The first check takes about a minute. After that the panel opens instantly from the last result, and the widget checks again every three hours.
@@ -75,7 +75,7 @@ The first check takes about a minute. After that the panel opens instantly from 
 To start it with Windows:
 
 ```powershell
-pwsh -File CertWidget.ps1 -Install
+pwsh -File azure-tray-widget.ps1 -Install
 ```
 
 On Windows 11 the tray icon may land in the overflow area. Drag it next to the clock, or switch it on under Settings > Personalisation > Taskbar > Other system tray icons.
@@ -89,12 +89,12 @@ On Windows 11 the tray icon may land in the overflow area. Drag it next to the c
 ### Command line
 
 ```powershell
-pwsh -File CertWidget.ps1              # start in the tray
-pwsh -File CertWidget.ps1 -Show        # start and open the panel
-pwsh -File CertWidget.ps1 -Tab Alerts  # open on a tab: Cost, Certificates or Alerts
-pwsh -File CertWidget.ps1 -Once        # print certificates and cost to the console and exit
-pwsh -File CertWidget.ps1 -Install     # start with Windows
-pwsh -File CertWidget.ps1 -Uninstall   # stop starting with Windows
+pwsh -File azure-tray-widget.ps1              # start in the tray
+pwsh -File azure-tray-widget.ps1 -Show        # start and open the panel
+pwsh -File azure-tray-widget.ps1 -Tab Alerts  # open on a tab: Cost, Certificates or Alerts
+pwsh -File azure-tray-widget.ps1 -Once        # print certificates and cost to the console and exit
+pwsh -File azure-tray-widget.ps1 -Install     # start with Windows
+pwsh -File azure-tray-widget.ps1 -Uninstall   # stop starting with Windows
 ```
 
 | Option | Default | Meaning |

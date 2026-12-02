@@ -1,5 +1,5 @@
 <#
-  CertWidget - small always-on-top window that lists certificate and key expirations in the tenant.
+  Azure tray widget - tray icon and panel showing Azure cost, certificate expirations and alerts of the tenant.
 
   Sources (read-only, with the account signed in to the Azure CLI):
     - Key Vault certificates in every vault the account can read
@@ -8,10 +8,10 @@
     - The certificate actually served on every HTTPS host of every Application Gateway
 
   Usage:
-    pwsh -File CertWidget.ps1              start in the taskbar tray (add -Show to open the panel at once)
-    pwsh -File CertWidget.ps1 -Once        print the list in the console and exit
-    pwsh -File CertWidget.ps1 -Install     add a shortcut to the Windows Startup folder
-    pwsh -File CertWidget.ps1 -Uninstall   remove that shortcut
+    pwsh -File azure-tray-widget.ps1              start in the taskbar tray (add -Show to open the panel at once)
+    pwsh -File azure-tray-widget.ps1 -Once        print the list in the console and exit
+    pwsh -File azure-tray-widget.ps1 -Install     add a shortcut to the Windows Startup folder
+    pwsh -File azure-tray-widget.ps1 -Uninstall   remove that shortcut
 #>
 param(
     [int]$RefreshMinutes = 180,
