@@ -34,3 +34,7 @@ Right-click the tray icon for: Open, Check now, Start with Windows, Edit ignore 
 ## Local data
 
 Settings, the last result and the ignore list are kept in `%APPDATA%\CertWidget`, outside this repository. The script itself contains no tenant, subscription or resource names; everything is discovered at run time from the signed-in account.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
