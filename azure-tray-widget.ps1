@@ -977,10 +977,13 @@ function Update-List {
         $ui.StatSoon.Text = if ($am) { "$(@($am.Sections['Security advisories']).Count)" } else { '-' }
     }
 
-    $attention = $expired + $crit
-    $trayHex = if ($expired) { $C.Red } elseif ($crit) { $C.Orange } elseif ($soon) { $C.Yellow } else { $C.Green }
+    # alerts that fired in the last 7 days count too, one per rule and target
+    $firedNow = @(); if ($script:data.Alerts) { $firedNow = @(@($script:data.Alerts.Fired) | Where-Object { $_ -and [int]$_.Recent -gt 0 }) }
+    $firedHigh = @($firedNow | Where-Object { $_.Sev -in 'Sev0', 'Sev1' }).Count
+    $attention = $expired + $crit + $firedNow.Count
+    $trayHex = if ($expired -or $firedHigh) { $C.Red } elseif ($crit -or $firedNow.Count) { $C.Orange } elseif ($soon) { $C.Yellow } else { $C.Green }
     $trayText = if ($attention -gt 99) { '99' } elseif ($attention) { "$attention" } elseif ($soon) { "$soon" } else { 'ok' }
-    Set-Tray $trayHex $trayText "Certificates: $expired expired, $crit within $CriticalDays d, $soon within $WarnDays d"
+    Set-Tray $trayHex $trayText "Alerts fired: $($firedNow.Count) | Certs: $expired expired, $crit in $CriticalDays d, $soon in $WarnDays d"
 
     $at = [datetime]::Parse($script:data.At, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime()
     $ui.Sub.Text = "Updated $($at.ToString('d MMM, HH:mm'))" + $(if ($script:job) { '  -  checking again...' } else { "  -  next at $($at.AddMinutes($RefreshMinutes).ToString('HH:mm'))" })
