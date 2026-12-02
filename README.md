@@ -1,39 +1,132 @@
 # Azure tray widget
 
-A small Windows tray tool (PowerShell 7 + WPF) that keeps an eye on an Azure tenant. It sits in the taskbar tray and opens a panel when clicked.
+A small Windows tray tool that keeps an eye on an Azure tenant: what it costs per day, which certificates and secrets are about to expire, and which alerts are open. It sits in the taskbar tray, checks in the background, and opens a panel when you click the icon.
 
-## Tabs
+It is one PowerShell 7 script with a WPF interface. It only reads: nothing is ever changed in Azure.
 
-- **Azure cost**: daily cost of every subscription, last 7 and last 30 days with the change against the period before, a 30-day bar chart, month-to-date and forecast, cost per subscription, and the services whose cost moved most.
-- **Certificates**: expiry of Key Vault certificates, Power Pages site authentication keys, Entra app registration certificates and secrets, and the certificate actually served on each Application Gateway HTTPS host.
-- **Alerts**: fired Azure Monitor alerts, Azure Service Health events for your subscriptions, the public Azure status page and the public Claude status page.
+> The screenshots below use invented data (Contoso), not a real tenant.
+
+| Azure cost | Certificates | Alerts |
+|---|---|---|
+| ![Azure cost tab](docs/cost.png) | ![Certificates tab](docs/certificates.png) | ![Alerts tab](docs/alerts.png) |
+
+## What it shows
+
+### Azure cost
+
+- **Last 7 days and last 30 days**: average cost per day, total, and the change in percent against the 7 or 30 days before.
+- **Daily bars** for the last 30 days, with the last 7 highlighted. Hover a bar for the date and amount.
+- **The month**: spent so far, a month-end forecast at the 7-day rate compared with last month, and the most expensive day.
+- **Per subscription**: daily rate and change for both periods, sorted by spend.
+- **Biggest changes by service**: the five services whose daily cost moved most in the last 7 days.
+
+A rising cost is orange from +3% and red from +10%; a falling cost is green from -3%. Figures are actual cost and stop at yesterday, because today is still incomplete.
+
+### Certificates
+
+Expiry dates from four sources, each in its own expandable section:
+
+- **Power Pages**: the authentication key of every Power Pages site. A site stops working when this key expires, and it does not renew by itself.
+- **Key Vault (AKV)**: certificates in every Key Vault the account can read.
+- **Served on gateways**: the certificate actually presented on each HTTPS host of every Application Gateway, read with a live TLS connection.
+- **App registrations**: certificates and client secrets of Entra app registrations.
+
+The three counters at the top show what has expired, what expires within 15 days and what expires within 30 days. **Soon** lists what expired in the last 30 days or expires in the next 120; **All** lists everything. The tray icon shows the number of items that need attention and takes the colour of the most urgent one.
+
+### Alerts
+
+- **Fired alerts**: Azure Monitor alerts that are in the fired state, grouped by rule and target, with severity, how often they fired and when last. **Recent** covers the last 7 days, **All** the last 30.
+- **Azure status**: open incidents on the public Azure status page.
+- **Claude status**: the public Claude status page, with any service that is not operational and any open incident.
+- **Service Health**: events that touch your own subscriptions, split into service issues, security advisories, health advisories and planned maintenance.
+
+Hover any row for the details.
 
 ## Requirements
 
-- Windows with PowerShell 7 (`pwsh`)
-- Azure CLI, signed in with `az login`
-- Read access to what you want to see: Reader and Cost Management Reader on the subscriptions, list permission on Key Vault certificates, read access to app registrations, and Power Platform admin for the Power Pages keys. Anything you cannot read is skipped and reported as a warning.
+- Windows 10 or 11
+- [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) (`pwsh`)
+- [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli-windows), signed in to the tenant you want to watch
 
-Nothing is written to Azure; every call is read-only.
+The widget sees what your account can read. For the full picture you need:
 
-## Usage
+| To see | You need |
+|---|---|
+| Cost | Cost Management Reader (or Reader) on the subscriptions |
+| Key Vault certificates | Permission to list certificates in each vault |
+| Gateway certificates | Reader on the gateways, and network access to their hosts on port 443 |
+| App registration certificates and secrets | Permission to read applications in Entra ID |
+| Power Pages site keys | Power Platform administrator |
+| Fired alerts and Service Health | Reader on the subscriptions |
+
+Anything the account cannot read is skipped and listed as a warning at the bottom of the panel.
+
+## Getting started
+
+```powershell
+git clone https://github.com/Mika765/azure-tray-widget.git
+cd azure-tray-widget
+az login
+pwsh -File CertWidget.ps1 -Show
+```
+
+The first check takes about a minute. After that the panel opens instantly from the last result, and the widget checks again every three hours.
+
+To start it with Windows:
+
+```powershell
+pwsh -File CertWidget.ps1 -Install
+```
+
+On Windows 11 the tray icon may land in the overflow area. Drag it next to the clock, or switch it on under Settings > Personalisation > Taskbar > Other system tray icons.
+
+## Using it
+
+- **Left click** the tray icon to open or close the panel. It closes by itself when you click elsewhere, unless you pin it.
+- **Right click** the tray icon for: Open, Check now, Start with Windows, Edit ignore list, Exit.
+- **Section headers** expand and collapse. The widget remembers this, and the tab you used last.
+
+### Command line
 
 ```powershell
 pwsh -File CertWidget.ps1              # start in the tray
 pwsh -File CertWidget.ps1 -Show        # start and open the panel
-pwsh -File CertWidget.ps1 -Tab Cost    # open on a given tab: Cost, Certificates or Alerts
-pwsh -File CertWidget.ps1 -Once        # print to the console and exit
+pwsh -File CertWidget.ps1 -Tab Alerts  # open on a tab: Cost, Certificates or Alerts
+pwsh -File CertWidget.ps1 -Once        # print certificates and cost to the console and exit
 pwsh -File CertWidget.ps1 -Install     # start with Windows
 pwsh -File CertWidget.ps1 -Uninstall   # stop starting with Windows
 ```
 
-Options: `-RefreshMinutes` (default 180), `-WarnDays` (30), `-CriticalDays` (15), `-HideExpiredOlderThanDays` (30), `-HideBeyondDays` (120).
+| Option | Default | Meaning |
+|---|---|---|
+| `-RefreshMinutes` | 180 | Minutes between background checks |
+| `-CriticalDays` | 15 | Certificates expiring within this many days count as urgent |
+| `-WarnDays` | 30 | Certificates expiring within this many days count as soon |
+| `-HideExpiredOlderThanDays` | 30 | In the Soon view, hide what expired longer ago than this |
+| `-HideBeyondDays` | 120 | In the Soon view, hide what expires later than this |
+| `-DataDir` | `%APPDATA%\CertWidget` | Folder for settings and the last result |
 
-Right-click the tray icon for: Open, Check now, Start with Windows, Edit ignore list, Exit.
+### Ignore list
 
-## Local data
+To hide certificates you no longer care about, choose **Edit ignore list** from the tray menu. Write one pattern per line; an item is hidden when its name or its source (vault, gateway) matches. Wildcards are allowed:
 
-Settings, the last result and the ignore list are kept in `%APPDATA%\CertWidget`, outside this repository. The script itself contains no tenant, subscription or resource names; everything is discovered at run time from the signed-in account.
+```
+kv-old-*
+test-*-certificate
+```
+
+## Local data and privacy
+
+Settings, the last result and the ignore list are kept in `%APPDATA%\CertWidget`, outside this repository. The script contains no tenant, subscription or resource names; everything is discovered at run time from the signed-in account.
+
+The widget talks to Azure (Resource Manager, Resource Graph, Cost Management, Key Vault, Microsoft Graph, Power Platform) with tokens from the Azure CLI, to the hosts of your own gateways, and to two public status pages (`azure.status.microsoft` and `status.claude.com`). No tenant data is sent anywhere else.
+
+## Troubleshooting
+
+- **"The check returned nothing"**: the Azure CLI is not signed in, or the sign-in expired. Run `az login` and choose Check now.
+- **A section is empty or a warning lists items as not readable**: the account lacks the permission in the table above.
+- **Gateway hosts "not reachable from this PC"**: the host is private or blocked from your network; its certificate cannot be read from here.
+- **Nothing happens on start**: the widget is already running; look for the icon in the tray overflow.
 
 ## License
 
