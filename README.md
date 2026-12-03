@@ -26,7 +26,7 @@ A rising cost is orange from +3% and red from +10%; a falling cost is green from
 
 Expiry dates from four sources, each in its own expandable section:
 
-- **Power Pages**: the certificate served on each custom domain of every Power Pages site.
+- **Power Pages**: the certificate served on each custom domain of every Power Pages site. Certificates uploaded to a site cannot be read automatically; add them to the watch list.
 - **Key Vault (AKV)**: certificates in every Key Vault the account can read.
 - **Served on gateways**: the certificate actually presented on each HTTPS host of every Application Gateway, read with a live TLS connection.
 - **Enterprise applications**: certificates and client secrets of Entra app registrations. This includes the authentication key of every Power Pages site: a site stops working when that key expires, and it does not renew by itself.
@@ -101,7 +101,7 @@ On Windows 11 the tray icon may land in the overflow area. Drag it next to the c
 ## Using it
 
 - **Left click** the tray icon to open or close the panel. It closes by itself when you click elsewhere, unless you pin it.
-- **Right click** the tray icon for: Open, Check now, Start with Windows, Edit ignore list, Exit.
+- **Right click** the tray icon for: Open, Check now, Start with Windows, Edit ignore list, Edit watch list, Exit.
 - **Section headers** expand and collapse. The widget remembers this, and the tab you used last.
 
 ### Command line
@@ -133,9 +133,21 @@ kv-old-*
 test-*-certificate
 ```
 
+### Watch list
+
+Some expiry dates cannot be read automatically, for example the certificates uploaded to a Power Pages site (the Power Platform admin centre shows them, but there is no API for them) or a certificate held by a third party. Choose **Edit watch list** from the tray menu and type them in, one per line:
+
+```
+[Power Pages]
+2027-03-15 | portal.contoso.com | Customer Portal - PROD, SSL certificate | https://admin.powerplatform.microsoft.com/manage/portals
+2027-01-10 | idp-signing | SAML signing certificate of the identity provider
+```
+
+The fields are expiry date, name, note and link; note and link are optional. A line in square brackets puts the entries below it in that section of the Certificates tab; any other name creates a section of its own. Watch-list rows are counted and coloured like everything else, including in the tray badge.
+
 ## Local data and privacy
 
-Settings, the last result and the ignore list are kept in `%APPDATA%\CertWidget`, outside this repository. The script contains no tenant, subscription or resource names; everything is discovered at run time from the signed-in account.
+Settings, the last result, the ignore list and the watch list are kept in `%APPDATA%\CertWidget`, outside this repository. The script contains no tenant, subscription or resource names; everything is discovered at run time from the signed-in account.
 
 The widget talks to Azure (Resource Manager, Resource Graph, Cost Management, Key Vault, Microsoft Graph, Power Platform) with tokens from the Azure CLI, to the hosts of your own gateways, and to two public status pages (`azure.status.microsoft` and `status.claude.com`). No tenant data is sent anywhere else.
 

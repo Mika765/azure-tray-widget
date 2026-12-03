@@ -404,7 +404,7 @@ function Get-View($data, [bool]$all) {
     $now = [datetime]::UtcNow
     $rows = foreach ($i in @($data.Items)) {
         $exp = [datetime]::Parse($i.Expires, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
-        [pscustomobject]@{ Days = [int][math]::Floor(($exp - $now).TotalDays); Expires = $exp; Kind = $i.Kind; Name = $i.Name; Detail = $i.Detail; Url = $i.Url }
+        [pscustomobject]@{ Days = [int][math]::Floor(($exp - $now).TotalDays); Expires = $exp; Kind = $i.Kind; Name = $i.Name; Detail = $i.Detail; Url = $i.Url; Section = $i.Section }
     }
     $rows = @($rows | Sort-Object Days, Name)
     if (-not $all) { $rows = @($rows | Where-Object { $_.Days -ge - $HideExpiredOlderThanDays -and $_.Days -le $HideBeyondDays }) }
@@ -441,6 +441,44 @@ $IgnoreFile = Join-Path $StateDir 'ignore.txt'
 if (-not (Test-Path $IgnoreFile)) {
     @('# One pattern per line. An item is hidden when its name or its source (vault, gateway) matches.',
       '# Wildcards are allowed, for example:  kv-old-*   or   test-*-certificate') | Set-Content $IgnoreFile -Encoding utf8
+}
+
+# Watch list: expiry dates typed in by hand, for what cannot be read automatically.
+$WatchFile = Join-Path $StateDir 'watch.txt'
+if (-not (Test-Path $WatchFile)) {
+    @('# Watch list: things with an expiry date that the widget cannot read by itself.',
+      '# One entry per line:   expiry date | name | note | link',
+      '#   - the date is written year-month-day, for example 2027-03-15',
+      '#   - note and link are optional; the link opens when the row is clicked',
+      '# A line in square brackets puts the entries below it in that section of the Certificates tab:',
+      '#   [Power Pages]   [Key Vault (AKV)]   [Served on gateways]   [Enterprise applications]',
+      '# Entries above the first such line, or under any other name, appear in a section of that name',
+      '# ("Watch list" when there is none).',
+      '#',
+      '# Example:',
+      '# [Power Pages]',
+      '# 2027-03-15 | portal.contoso.com | Customer Portal - PROD, SSL certificate | https://admin.powerplatform.microsoft.com/manage/portals') |
+        Set-Content $WatchFile -Encoding utf8
+}
+$script:watchBad = 0
+function Get-WatchItems {
+    $script:watchBad = 0
+    if (-not (Test-Path $WatchFile)) { return @() }
+    $section = 'Watch list'
+    $formats = [string[]]@('yyyy-MM-dd', 'yyyy-M-d', 'dd/MM/yyyy', 'd/M/yyyy', 'yyyy-MM-ddTHH:mm:ss', 'yyyy-MM-dd HH:mm')
+    foreach ($line in Get-Content $WatchFile) {
+        $t = "$line".Trim()
+        if (-not $t -or $t.StartsWith('#')) { continue }
+        if ($t -match '^\[(.+)\]$') { $section = $Matches[1].Trim(); continue }
+        $f = @($t.Split('|') | ForEach-Object { $_.Trim() })
+        $when = [datetime]::MinValue
+        if ($f.Count -lt 2 -or -not $f[1] -or -not [datetime]::TryParseExact($f[0], $formats, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeLocal, [ref]$when)) { $script:watchBad++; continue }
+        [pscustomobject]@{
+            Kind = 'Watch list entry'; Name = $f[1]; Section = $section; Expires = $when.ToUniversalTime().ToString('o')
+            Detail = $(if ($f.Count -gt 2 -and $f[2]) { $f[2] } else { 'Entered by hand' })
+            Url = $(if ($f.Count -gt 3 -and $f[3] -match '^https?://') { $f[3] } else { $null })
+        }
+    }
 }
 
 $state = @{ Tab = 'Cost'; ShowAll = $false; Pinned = $false; Collapsed = @('Served on gateways', 'Enterprise applications', 'Health advisories', 'Planned maintenance') }
@@ -1026,8 +1064,9 @@ function Update-List {
     }
     $rules = @(Get-IgnoreRules)
     $keep = { param($r) foreach ($p in $rules) { if ($r.Name -like $p -or $r.Detail -like $p) { return $false } }; $true }
-    $allRows = @(Get-View $script:data $true | Where-Object { & $keep $_ })
-    $rows = @(Get-View $script:data ([bool]$state.ShowAll) | Where-Object { & $keep $_ })
+    $shown = [pscustomobject]@{ Items = @(@($script:data.Items) + @(Get-WatchItems)) }
+    $allRows = @(Get-View $shown $true | Where-Object { & $keep $_ })
+    $rows = @(Get-View $shown ([bool]$state.ShowAll) | Where-Object { & $keep $_ })
     $expired = @($allRows | Where-Object { $_.Days -lt 0 -and $_.Days -ge - $HideExpiredOlderThanDays }).Count
     $crit = @($allRows | Where-Object { $_.Days -ge 0 -and $_.Days -le $CriticalDays }).Count
     $soon = @($allRows | Where-Object { $_.Days -gt $CriticalDays -and $_.Days -le $WarnDays }).Count
@@ -1061,8 +1100,9 @@ function Update-List {
     }
     if ($costTab) { Add-CostSection }
     if ($alertTab) { Add-AlertsSection $am }
-    foreach ($secName in $(if ($costTab -or $alertTab) { @() } else { $sections.Keys })) {
-        $secRows = @($rows | Where-Object { $sections[$secName] -contains $_.Kind })
+    $extra = @($allRows | Where-Object { $_.Section -and -not $sections.Contains("$($_.Section)") } | ForEach-Object { "$($_.Section)" } | Select-Object -Unique)
+    foreach ($secName in $(if ($costTab -or $alertTab) { @() } else { @($sections.Keys) + $extra })) {
+        $secRows = @($rows | Where-Object { if ($_.Section) { $_.Section -eq $secName } else { $sections[$secName] -contains $_.Kind } })
         $nExp = @($secRows | Where-Object { $_.Days -lt 0 }).Count
         $nCrit = @($secRows | Where-Object { $_.Days -ge 0 -and $_.Days -le $CriticalDays }).Count
         $nSoon = @($secRows | Where-Object { $_.Days -gt $CriticalDays -and $_.Days -le $WarnDays }).Count
@@ -1101,7 +1141,7 @@ function Update-List {
         $stack = [Windows.Controls.StackPanel]::new(); $card.Child = $stack
         $null = $ui.List.Children.Add($card)
         if (-not $secRows.Count) {
-            $none = New-Text $(if ($secName -eq 'Power Pages') { 'No site has a custom domain whose certificate can be read' } else { 'Nothing in this view' }) $C.Text2 12.5
+            $none = New-Text $(if ($secName -eq 'Power Pages') { 'Nothing here. Site certificates can be added by hand: Edit watch list in the tray menu' } else { 'Nothing in this view' }) $C.Text2 12.5
             $none.Margin = [Windows.Thickness]::new(14, 11, 14, 11)
             $null = $stack.Children.Add($none)
         }
@@ -1128,7 +1168,7 @@ function Update-List {
             $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'
             $nameText = New-Text $r.Name $C.Text 13.5
             $null = $sp.Children.Add($nameText)
-            $sub = New-Text $(if ($secName -eq 'Enterprise applications') { if ($r.Kind -eq 'Power Pages site key') { "Power Pages site key  -  $($r.Detail)" } else { $r.Kind } } else { $r.Detail }) $C.Text2 11.5
+            $sub = New-Text $(if ($r.Section) { $r.Detail } elseif ($secName -eq 'Enterprise applications') { if ($r.Kind -eq 'Power Pages site key') { "Power Pages site key  -  $($r.Detail)" } else { $r.Kind } } else { $r.Detail }) $C.Text2 11.5
             $sub.Margin = [Windows.Thickness]::new(0, 1, 0, 0)
             $null = $sp.Children.Add($sub)
             [Windows.Controls.Grid]::SetColumn($sp, 1); $null = $grid.Children.Add($sp)
@@ -1154,6 +1194,7 @@ function Update-List {
     if ($script:lastError) { $bits += $script:lastError }
     if ($w.Count) { $bits += "$($w.Count) warning(s), hover to read" }
     if ($rules.Count) { $bits += "$($rules.Count) ignore rule(s)" }
+    if ($script:watchBad) { $bits += "$($script:watchBad) watch-list line(s) not understood" }
     $ui.Footer.Text = $bits -join '   |   '
     $ui.Footer.ToolTip = if ($w.Count) { $w -join "`n" } else { $null }
 }
@@ -1209,6 +1250,7 @@ $miStart = [Windows.Forms.ToolStripMenuItem]::new('Start with Windows'); $miStar
 $miStart.Add_Click({ Set-Startup (-not (Test-Autostart)); $miStart.Checked = Test-Autostart })
 $null = $menu.Items.Add($miStart)
 $miIgnore = $menu.Items.Add('Edit ignore list'); $miIgnore.Add_Click({ Start-Process notepad.exe $IgnoreFile })
+$miWatch = $menu.Items.Add('Edit watch list'); $miWatch.Add_Click({ Start-Process notepad.exe $WatchFile })
 $null = $menu.Items.Add([Windows.Forms.ToolStripSeparator]::new())
 $miExit = $menu.Items.Add('Exit'); $miExit.Add_Click({ Stop-Widget })
 $tray.ContextMenuStrip = $menu
