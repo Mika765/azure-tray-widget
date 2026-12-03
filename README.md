@@ -94,6 +94,8 @@ To start it with Windows:
 pwsh -File azure-tray-widget.ps1 -Install
 ```
 
+This creates a scheduled task that runs at logon, so the widget is up within seconds. If your PC does not allow that, it falls back to a shortcut in the Startup folder, which Windows may launch a few minutes after logon.
+
 On Windows 11 the tray icon may land in the overflow area. Drag it next to the clock, or switch it on under Settings > Personalisation > Taskbar > Other system tray icons.
 
 ## Using it

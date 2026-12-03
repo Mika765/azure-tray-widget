@@ -35,21 +35,38 @@ $StateFile = Join-Path $StateDir 'state.json'
 $CacheFile = Join-Path $StateDir 'cache.json'
 $Shortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'CertWidget.lnk'
 
-if ($Install) {
-    $ws = New-Object -ComObject WScript.Shell
-    $s = $ws.CreateShortcut($Shortcut)
-    $s.TargetPath = (Get-Command pwsh).Source
-    $s.Arguments = "-NoProfile -WindowStyle Hidden -File `"$PSCommandPath`""
-    $s.WorkingDirectory = $PSScriptRoot
-    $s.WindowStyle = 7
-    $s.Save()
-    "Startup shortcut created: $Shortcut"
-    return
+# Start with Windows. A scheduled task that runs at logon is preferred: Windows launches the
+# Startup folder only after every other startup program, which can be minutes after logon.
+# Where creating a task is not allowed, a Startup folder shortcut is used instead.
+$TaskName = 'AzureTrayWidget'
+function Test-Autostart {
+    [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) -or (Test-Path $Shortcut)
 }
-if ($Uninstall) {
-    if (Test-Path $Shortcut) { Remove-Item $Shortcut -Confirm:$false; "Startup shortcut removed." } else { "No startup shortcut found." }
-    return
+function Enable-Autostart {
+    $pwsh = (Get-Command pwsh).Source
+    $arguments = "-NoProfile -WindowStyle Hidden -File `"$PSCommandPath`""
+    try {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $action = New-ScheduledTaskAction -Execute $pwsh -Argument $arguments -WorkingDirectory $PSScriptRoot
+        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([timespan]::Zero) -MultipleInstances IgnoreNew
+        $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+        $null = Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force -ErrorAction Stop
+        if (Test-Path $Shortcut) { Remove-Item $Shortcut -Confirm:$false }
+        "Scheduled task '$TaskName' created: the widget starts at logon."
+    } catch {
+        $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
+        $sc.TargetPath = $pwsh; $sc.Arguments = $arguments; $sc.WorkingDirectory = $PSScriptRoot; $sc.WindowStyle = 7; $sc.Save()
+        "A scheduled task could not be created ($($_.Exception.Message)). Startup shortcut created instead: $Shortcut"
+    }
 }
+function Disable-Autostart {
+    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
+    if (Test-Path $Shortcut) { Remove-Item $Shortcut -Confirm:$false }
+    'Start with Windows is off.'
+}
+if ($Install) { Enable-Autostart; return }
+if ($Uninstall) { Disable-Autostart; return }
 
 # ---------------------------------------------------------------------------------------------
 # Collector: returns @{ Items = [...]; Warnings = [...] }. Runs in a background thread in the UI.
@@ -1160,14 +1177,7 @@ function Switch-Panel {
     if ($win.IsVisible) { $win.Hide() }
     elseif (([datetime]::UtcNow - $script:hiddenAt).TotalMilliseconds -gt 400) { Show-Panel }
 }
-function Set-Startup([bool]$on) {
-    if ($on) {
-        $s = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-        $s.TargetPath = (Get-Command pwsh).Source
-        $s.Arguments = "-NoProfile -WindowStyle Hidden -File `"$PSCommandPath`""
-        $s.WorkingDirectory = $PSScriptRoot; $s.WindowStyle = 7; $s.Save()
-    } elseif (Test-Path $Shortcut) { Remove-Item $Shortcut -Confirm:$false }
-}
+function Set-Startup([bool]$on) { if ($on) { $null = Enable-Autostart } else { $null = Disable-Autostart } }
 function Stop-Widget {
     Save-State
     if ($script:job) { Stop-Job $script:job -ErrorAction SilentlyContinue }
@@ -1195,8 +1205,8 @@ $menu = [Windows.Forms.ContextMenuStrip]::new()
 $miOpen = $menu.Items.Add('Open'); $miOpen.Add_Click({ Show-Panel })
 $miRefresh = $menu.Items.Add('Check now'); $miRefresh.Add_Click({ Start-Check })
 $null = $menu.Items.Add([Windows.Forms.ToolStripSeparator]::new())
-$miStart = [Windows.Forms.ToolStripMenuItem]::new('Start with Windows'); $miStart.Checked = Test-Path $Shortcut
-$miStart.Add_Click({ Set-Startup (-not (Test-Path $Shortcut)); $miStart.Checked = Test-Path $Shortcut })
+$miStart = [Windows.Forms.ToolStripMenuItem]::new('Start with Windows'); $miStart.Checked = Test-Autostart
+$miStart.Add_Click({ Set-Startup (-not (Test-Autostart)); $miStart.Checked = Test-Autostart })
 $null = $menu.Items.Add($miStart)
 $miIgnore = $menu.Items.Add('Edit ignore list'); $miIgnore.Add_Click({ Start-Process notepad.exe $IgnoreFile })
 $null = $menu.Items.Add([Windows.Forms.ToolStripSeparator]::new())
